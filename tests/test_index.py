@@ -92,3 +92,19 @@ def test_checkpoint_does_not_skip_duplicate_events_at_window_start(tmp_path):
     indexed = read_vcd(path, timing=options, index_path=sidecar)
     sequential = read_vcd(path, timing=options, index_path=tmp_path / "absent.idx")
     assert indexed[0]["!"]["stats"] == sequential[0]["!"]["stats"]
+
+
+def test_non_object_json_index_is_ignored_and_rebuilt(tmp_path):
+    path = make_trace(tmp_path / "trace.vcd")
+    sidecar = tmp_path / "trace.vcd.vcdidx"
+
+    # These are all valid JSON documents, but none is a usable index object.
+    for root in (None, [], "valid JSON but not an index", 42, True):
+        sidecar.write_text(json.dumps(root))
+        read_vcd(path, timing=TimingOptions(start=61, end=83),
+                 index_path=sidecar, checkpoint_interval=2)
+
+        rebuilt = json.loads(sidecar.read_text())
+        assert isinstance(rebuilt, dict)
+        assert rebuilt["version"] == 1
+        assert rebuilt["checkpoints"]

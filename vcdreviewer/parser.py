@@ -157,8 +157,8 @@ class _Parser:
         self.toggle_coverage = toggle_coverage
         self.checkpoint_callback = checkpoint_callback
         self.timing = None
-        self.assertions = None
         self.signals = {}
+        self.assertions = None
         self.types = {}
         self.scope = []
         self.timescale = 1e-9
@@ -303,8 +303,7 @@ class _Parser:
             self.signals[code]["stats"]["coverage"] = ToggleCoverage(
                 width, "".join(values[4:]) or reference)
         if self.assertions:
-            self.signals[code]["indices"] = bit_indices(
-                width, "".join(values[4:]) or reference)
+            self.signals[code]["indices"] = bit_indices(width, "".join(values[4:]) or reference)
         self.types[code] = kind
 
     def timestamp(self, token):
@@ -317,7 +316,7 @@ class _Parser:
         if self.checkpoint_callback is not None:
             self.checkpoint_callback(time, token.offset, token.line, self.now,
                                      self.signals)
-        if self.assertions is not None:
+        if self.assertions:
             self.assertions.advance(time)
         self.now = time
         self.time_valid = True

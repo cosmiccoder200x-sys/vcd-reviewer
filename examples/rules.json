@@ -1,0 +1,16 @@
+{
+  "rules": [
+    {
+      "name": "Hold data while the receiver stalls",
+      "protocol": "valid-ready",
+      "bindings": {"valid": "tb.valid", "ready": "tb.ready", "data": "tb.data"}
+    },
+    {
+      "name": "Acknowledge each new request",
+      "assert": "$rose(req) |-> ##[1:2] ack",
+      "clock": "tb.clk",
+      "edge": "posedge",
+      "severity": "error"
+    }
+  ]
+}

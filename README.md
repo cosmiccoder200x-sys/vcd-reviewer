@@ -282,6 +282,17 @@ by `setup`, `bus_skew` or `transient_xz`. Each finding has `count` and
 `first`. CSV adds window and clock columns with the new flags, plus
 `_count` and `_first` columns for the timing checks.
 
+### Checking protocol behavior
+
+```sh
+python3 vcd-reviewer.py -l examples/protocol.vcd --protocol valid-ready --protocol req-ack
+```
+
+Use `--assert` for inline expressions, `--rules` for JSON suites and
+`--fail-on-violation` to fail a CI run after saving the report.
+See [waveform assertions](docs/assertions.md) for sampling, reset,
+signal bindings, timing windows and examples.
+
 ### Parser validation and recovery
 
 ```bash

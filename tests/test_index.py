@@ -84,7 +84,7 @@ def test_index_rejects_nonpositive_checkpoint_interval(tmp_path):
 
 def test_checkpoint_does_not_skip_duplicate_events_at_window_start(tmp_path):
     path = tmp_path / "duplicate-time.vcd"
-    path.write_text(HEADER + "#0 0! #4 1! #4 0! #4 1! #8 0!\\n")
+    path.write_text(HEADER + "#0 0! #4 1! #4 0! #4 1! #8 0!\n")
     sidecar = tmp_path / "duplicate-time.vcd.vcdidx"
     read_vcd(path, timing=TimingOptions(), index_path=sidecar,
              checkpoint_interval=1)

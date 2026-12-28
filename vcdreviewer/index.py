@@ -104,7 +104,7 @@ def nearest_checkpoint(index_data, start_time):
     low, high = 0, len(checkpoints)
     while low < high:
         middle = (low + high) // 2
-        if checkpoints[middle]["time"] <= start_time:
+        if checkpoints[middle]["time"] < start_time:
             low = middle + 1
         else:
             high = middle

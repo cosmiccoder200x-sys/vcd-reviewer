@@ -6,7 +6,7 @@ import re
 import warnings
 
 from vcdreviewer.checks import new_signal_stats, update_signal_stats
-from vcdreviewer.coverage import ToggleCoverage
+from vcdreviewer.coverage import ToggleCoverage, bit_indices
 from vcdreviewer.timing import TimingAnalyzer, TimingOptions
 from vcdreviewer.index import load_index, save_index, capture_checkpoint, nearest_checkpoint
 
@@ -157,6 +157,7 @@ class _Parser:
         self.toggle_coverage = toggle_coverage
         self.checkpoint_callback = checkpoint_callback
         self.timing = None
+        self.assertions = None
         self.signals = {}
         self.types = {}
         self.scope = []
@@ -301,6 +302,9 @@ class _Parser:
         elif self.toggle_coverage:
             self.signals[code]["stats"]["coverage"] = ToggleCoverage(
                 width, "".join(values[4:]) or reference)
+        if self.assertions:
+            self.signals[code]["indices"] = bit_indices(
+                width, "".join(values[4:]) or reference)
         self.types[code] = kind
 
     def timestamp(self, token):
@@ -313,6 +317,8 @@ class _Parser:
         if self.checkpoint_callback is not None:
             self.checkpoint_callback(time, token.offset, token.line, self.now,
                                      self.signals)
+        if self.assertions is not None:
+            self.assertions.advance(time)
         self.now = time
         self.time_valid = True
 
@@ -353,6 +359,8 @@ class _Parser:
             value = fix_width(value, sig["width"])
         if not self.time_valid:
             return
+        if self.assertions and self.assertions.time is None:
+            self.assertions.advance(self.now)
         if self.timing:
             self.timing.update(code, sig, self.now, value, real)
         else:
@@ -396,6 +404,7 @@ def read_vcd(
     tolerance=0,
     timing=None,
     toggle_coverage=False,
+    assertions=None,
     index_path=None,
     checkpoint_interval=10_000,
 ):
@@ -439,8 +448,15 @@ def read_vcd(
             toggle_coverage,
             checkpoint_callback if index_path and index_data is None else None,
         )
+        parser.assertions = assertions
         parser.header()
-        if index_data is not None and timing is not None and timing.start > 0:
+        if assertions:
+            assertions.bind(parser.signals)
+        # Assertion evaluation depends on the complete preceding waveform
+        # history, which is not represented in a VCD checkpoint. Keep the
+        # sequential path whenever assertions are enabled.
+        if (assertions is None and index_data is not None and
+                timing is not None and timing.start > 0):
             checkpoint = nearest_checkpoint(index_data, timing.start)
             if checkpoint is not None:
                 for code, state in checkpoint["states"].items():

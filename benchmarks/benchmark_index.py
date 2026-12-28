@@ -58,7 +58,7 @@ def main():
         def sequential():
             for start in starts:
                 read_vcd(source, timing=TimingOptions(start=start),
-                         index_path=Path(directory) / "no-index")
+                         index_path=False)
 
         indexed_seconds = timed(indexed, 1)
         sequential_seconds = timed(sequential, 1)

@@ -146,7 +146,7 @@ class _Parser:
     def __init__(
         self, tokens, mode, diagnostic_sink, glitch_limit,
         period=None, tolerance=0, toggle_coverage=False,
-        checkpoint_callback=None,
+        checkpoint_callback=None, on_value_change=None, on_signal_decl=None,
     ):
         self.tokens = tokens
         self.mode = mode
@@ -156,8 +156,11 @@ class _Parser:
         self.tolerance = tolerance
         self.toggle_coverage = toggle_coverage
         self.checkpoint_callback = checkpoint_callback
+        self.on_value_change = on_value_change
+        self.on_signal_decl = on_signal_decl
         self.timing = None
         self.signals = {}
+        self.signal_names = {}
         self.assertions = None
         self.types = {}
         self.scope = []
@@ -289,8 +292,14 @@ class _Parser:
                 self.error(fields[2], "conflicting_identifier",
                            "identifier redeclared with incompatible width or type",
                            fatal=True)
+        name = ".".join(self.scope + [reference])
+        names = self.signal_names.setdefault(code, [])
+        if name not in names:
+            names.append(name)
+        if self.on_signal_decl:
+            self.on_signal_decl(name, width, kind in REAL_TYPES)
         self.signals[code] = {
-            "name": ".".join(self.scope + [reference]),
+            "name": name,
             "width": width,
             "stats": new_signal_stats(
                 period=self.period,
@@ -358,6 +367,9 @@ class _Parser:
             value = fix_width(value, sig["width"])
         if not self.time_valid:
             return
+        if self.on_value_change:
+            for name in self.signal_names.get(code, [sig["name"]]):
+                self.on_value_change(name, sig["width"], self.now, value, real)
         if self.assertions and self.assertions.time is None:
             self.assertions.advance(self.now)
         if self.timing:
@@ -404,6 +416,8 @@ def read_vcd(
     timing=None,
     toggle_coverage=False,
     assertions=None,
+    on_value_change=None,
+    on_signal_decl=None,
     index_path=None,
     checkpoint_interval=10_000,
 ):
@@ -446,6 +460,8 @@ def read_vcd(
             tolerance,
             toggle_coverage,
             checkpoint_callback if index_path and index_data is None else None,
+            on_value_change,
+            on_signal_decl,
         )
         parser.assertions = assertions
         parser.header()

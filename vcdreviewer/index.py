@@ -49,7 +49,11 @@ def load_index(source_path, index_path):
     try:
         with open(index_path, "r", encoding="utf-8") as stream:
             data = json.load(stream)
-        # JSON permits scalar and array roots; only object-shaped sidecars\n        # can contain the version/source/checkpoint fields expected below.\n        if not isinstance(data, dict):\n            return None\n        if data.get("version") != INDEX_VERSION:
+        # JSON permits scalar and array roots; only object-shaped sidecars
+        # can contain the version/source/checkpoint fields expected below.
+        if not isinstance(data, dict):
+            return None
+        if data.get("version") != INDEX_VERSION:
             return None
         if data.get("source") != _fingerprint(source_path):
             return None

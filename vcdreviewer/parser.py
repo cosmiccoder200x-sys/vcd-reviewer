@@ -80,8 +80,12 @@ class Tokens:
                 raise VCDParseError(Diagnostic(
                     self.line, "encoding", "invalid UTF-8 input", True
                 )) from error
+            cursor = 0
             for word in line.split():
-                yield Token(word, self.line, offset)
+                encoded = word.encode("utf-8")
+                position = raw.find(encoded, cursor)
+                yield Token(word, self.line, offset + position)
+                cursor = position + len(encoded)
             line_number += 1
 
     def seek(self, offset, line):

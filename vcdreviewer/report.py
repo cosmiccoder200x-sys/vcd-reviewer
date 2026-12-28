@@ -257,6 +257,27 @@ def format_text_report(report):
         f"{meta['total_changes']} value changes, "
         f"{meta['warning_count']} warning(s)"
     )
+    if "assertions" in report:
+        rows = report["assertions"]
+        failed = sum(bool(row["failed"]) for row in rows)
+        lines.append(f"\nAssertions ({len(rows)} rules, {failed} failed):")
+        for row in rows:
+            status = "FAIL" if row["failed"] else "PASS"
+            if row["vacuous"]:
+                status = "VACUOUS (never triggered)"
+            elif not row["evaluations"]:
+                status = "NO SAMPLES"
+            lines.append(
+                f"  {status} [{row['severity']}] {row['name']}: "
+                f"{row['evaluations']} evaluated, {row['triggers']} triggered, "
+                f"{row['passed']} passed, {row['failed']} failed, "
+                f"{row['incomplete']} incomplete, {row['cancelled']} cancelled"
+            )
+            first = row["first_failure"]
+            if first:
+                snapshot = ", ".join(f"{name}={bits}" for name, bits in first["signals"].items())
+                lines.append(f"    First failure at {first['time']} ticks (cycle {first['cycle']}, "
+                             f"triggered at {first['trigger_time']}, {first['reason']}): {snapshot}")
     return "\n".join(lines)
 
 
@@ -321,6 +342,12 @@ def format_csv_report(report):
             "overall_coverage_percent",
         ])
 
+    if "assertions" in report:
+        fieldnames.extend(["row_type", "name", "expression", "severity", "evaluations",
+                           "triggers", "passed", "failed", "cancelled", "incomplete",
+                           "vacuous", "first_time", "first_cycle", "trigger_time",
+                           "reason", "snapshot"])
+
     writer = csv.DictWriter(
         buffer,
         fieldnames=fieldnames,
@@ -329,7 +356,7 @@ def format_csv_report(report):
     writer.writeheader()
 
     for sig in report["signals"]:
-        extra = {}
+        extra = {"row_type": "signal"} if "assertions" in report else {}
         if window:
             clock = sig["clock"] or {}
             extra.update(
@@ -381,7 +408,15 @@ def format_csv_report(report):
                 "first_short_cycle": clock["first_short_cycle"],
                 "first_long_cycle": clock["first_long_cycle"],
             })
+        writer.writerow(row)
 
+    for rule in report.get("assertions", []):
+        row = dict(rule, row_type="assertion")
+        first = row.pop("first_failure")
+        if first:
+            row.update(first_time=first["time"], first_cycle=first["cycle"],
+                       trigger_time=first["trigger_time"], reason=first["reason"],
+                       snapshot=json.dumps(first["signals"]))
         writer.writerow(row)
     return buffer.getvalue()
 

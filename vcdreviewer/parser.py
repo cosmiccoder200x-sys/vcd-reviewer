@@ -522,9 +522,9 @@ def read_vcd(
                 parser.tokens.seek(checkpoint["offset"], checkpoint["line"])
         if timing is not None or glitch_limit > 0:
             parser.timing = TimingAnalyzer(parser.signals, timing or TimingOptions(), glitch_limit)
-        parser.body()
         if parser.bus_assembler is not None:
             parser.bus_assembler.timing = parser.timing
+        parser.body()
         if parser.timing:
             parser.timing.finish()
     if index_path and index_data is None and mode == "strict" and assemble_buses is None:

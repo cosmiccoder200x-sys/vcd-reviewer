@@ -218,6 +218,31 @@ bit indices when the range matches the width, otherwise positions run
 from `width - 1` down to 0. Without `--toggle-coverage` the original
 output is unchanged.
 
+### Persistent time-window index
+
+When a time-window query uses `--from N` with `N > 0`, VCD Reviewer
+automatically maintains a disposable sidecar index at
+`<input-file>.vcdidx`. The first query scans the file and records periodic
+checkpoints (every 10,000 timestamp records by default). Each checkpoint stores
+the byte offset, source line, timestamp, and the signal values immediately
+before that timestamp. Later queries validate the source fingerprint and use
+binary search to resume from the latest checkpoint strictly before the requested
+start tick. Events at the exact left boundary—including repeated timestamp
+records—are therefore always replayed.
+
+The index is a cache, not source data. It is written atomically, ignored by Git,
+and safely rebuilt if it is malformed or the source file's size, modification
+time, or edge-content fingerprint changes. Delete the sidecar to force a rebuild.
+The Python API also accepts `index_path=` and `checkpoint_interval=` in
+`read_vcd()` to select a custom sidecar or checkpoint frequency. Set
+`index_path=False` only if you want to manage indexing externally; omitting it
+keeps the normal API behaviour.
+
+The index is most useful for repeated analyses of large files with different
+nonzero `--from` values. The initial run still has to scan the complete VCD to
+build the index; subsequent runs only replay the suffix from the nearest earlier
+checkpoint. Queries starting at tick zero retain the normal sequential path.
+
 ### Inspecting a time window
 
 ```bash

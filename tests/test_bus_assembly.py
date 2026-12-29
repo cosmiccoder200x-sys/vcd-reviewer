@@ -255,3 +255,23 @@ def test_multiple_buses_can_be_selected_and_invalid_cli_options_fail_cleanly(tmp
     invalid = run(path, "--assemble-bus", "tb.a")
     assert invalid.returncode == 2
     assert "invalid bus" in invalid.stderr
+
+
+def test_huge_malformed_source_range_is_rejected_without_expansion(tmp_path):
+    path = make_trace(
+        tmp_path,
+        '$var wire 1 ! data [1000000000000000000000000000000:0] $end',
+        "#0",
+    )
+    with pytest.raises(ValueError, match="but has width 1"):
+        read_vcd(path, assemble_buses=["tb.data[1:0]"])
+
+
+def test_huge_requested_bus_range_is_rejected_before_allocation(tmp_path):
+    path = make_trace(
+        tmp_path,
+        '$var wire 1 ! data [0] $end',
+        "#0",
+    )
+    with pytest.raises(ValueError, match="width must be between"):
+        read_vcd(path, assemble_buses=["tb.data[1000000000000:0]"])

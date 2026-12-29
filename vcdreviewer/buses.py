@@ -16,8 +16,8 @@ def _indices(left, right):
     return list(range(left, right + step, step))
 
 
-def _source_range(declaration, target_indices):
-    """Return source indices in VCD value order, or None for an unindexed scalar."""
+def _source_range(declaration, target_min, target_max):
+    """Return source indices in VCD value order without expanding invalid ranges."""
     width = declaration["width"]
     raw_range = declaration["range"]
     if raw_range:
@@ -31,15 +31,16 @@ def _source_range(declaration, target_indices):
     else:
         return None
 
-    indices = _indices(left, right)
-    if len(indices) != width:
-        if any(index in target_indices for index in indices):
+    count = abs(right - left) + 1
+    if count != width:
+        overlaps = max(min(left, right), target_min) <= min(max(left, right), target_max)
+        if overlaps:
             raise ValueError(
                 f"source {declaration['name']!r} declares {raw_range or '[implicit range]'} "
-                f"({len(indices)} indices) but has width {width}"
+                f"({count} indices) but has width {width}"
             )
         return None
-    return indices
+    return _indices(left, right)
 
 
 class BusAssembler:
@@ -67,8 +68,7 @@ class BusAssembler:
             base_name = match.group("name")
             left = int(match.group("left"))
             right = int(match.group("right") or left)
-            target_indices = _indices(left, right)
-            width = len(target_indices)
+            width = abs(right - left) + 1
             if width < 1 or width > _MAX_BUS_WIDTH:
                 raise ValueError(
                     f"bus {specification!r} width must be between 1 and {_MAX_BUS_WIDTH}"
@@ -82,17 +82,19 @@ class BusAssembler:
                     f"bus {specification!r} collides with an existing signal name"
                 )
 
+            target_indices = _indices(left, right)
             target_positions = {
                 declared_index: position
                 for position, declared_index in enumerate(target_indices)
             }
+            target_min, target_max = min(target_indices), max(target_indices)
             owners = {}
             mappings = {}
             for declaration in declarations:
                 if declaration["base_name"] != base_name or declaration["real"]:
                     continue
 
-                source_indices = _source_range(declaration, target_positions)
+                source_indices = _source_range(declaration, target_min, target_max)
                 if source_indices is None:
                     continue
 

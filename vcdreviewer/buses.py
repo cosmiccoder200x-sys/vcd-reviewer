@@ -167,6 +167,11 @@ class BusAssembler:
             previous = stats["previous_value"]
 
             if previous is None:
+                # Do not establish a baseline from an observation beyond the
+                # selected right boundary; ordinary signals ignore it too.
+                if (self.timing is not None and self.timing.options.end is not None
+                        and time > self.timing.options.end):
+                    continue
                 # The first settled sample establishes the baseline, not a transition.
                 stats["has_changes"] = True
                 stats["previous_value"] = value

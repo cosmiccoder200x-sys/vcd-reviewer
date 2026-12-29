@@ -275,3 +275,20 @@ def test_huge_requested_bus_range_is_rejected_before_allocation(tmp_path):
     )
     with pytest.raises(ValueError, match="width must be between"):
         read_vcd(path, assemble_buses=["tb.data[1000000000000:0]"])
+
+
+def test_first_bus_observation_after_window_end_is_ignored(tmp_path):
+    path = make_trace(
+        tmp_path,
+        '$var wire 1 ! data [1] $end\n$var wire 1 " data [0] $end',
+        '#20 1! 1"',
+    )
+    signals, _, _ = read_vcd(
+        path,
+        timing=TimingOptions(start=0, end=10),
+        assemble_buses=["tb.data[1:0]"],
+    )
+    stats = assembled(signals, "tb.data[1:0]")["stats"]
+
+    assert stats["previous_value"] is None
+    assert stats["toggle_count"] == 0

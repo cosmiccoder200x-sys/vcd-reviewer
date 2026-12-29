@@ -6,6 +6,7 @@ import sys
 
 from vcdreviewer import __version__
 from vcdreviewer.parser import VCDParseError, read_vcd
+from vcdreviewer.diff import compare_vcd, render_diff_report
 from vcdreviewer.assertions import AssertionSuite, PROTOCOLS, rule_specs
 from vcdreviewer.report import build_report, render_report
 from vcdreviewer.timing import TimingOptions
@@ -27,6 +28,16 @@ def build_parser():
         description="A command-line analyzer for VCD waveform files.")
     parser.add_argument("-l", "--load", required=True, metavar="FILE",
                         help="VCD file to analyze")
+    parser.add_argument(
+       "--compare",
+        metavar="FILE",
+        help="baseline VCD file to compare against the loaded target",
+    )
+    parser.add_argument(
+        "--fail-on-diff",
+        action="store_true",
+        help="exit nonzero when waveform differences are detected",
+    )
     parser.add_argument("-c", "--clock", metavar="NAME",
                         help="clock signal name (default: clk or clock)")
     parser.add_argument("-g", "--glitch", type=int, default=0, metavar="N",
@@ -51,6 +62,10 @@ def build_parser():
                         help="flag data changes up to N ticks before or on a rising edge")
     parser.add_argument("--bus-skew", type=int, metavar="N",
                         help="flag different bus bits settling within N ticks")
+    parser.add_argument(
+        "--assemble-bus", action="append", default=[], metavar="HIERARCHICAL_NAME[RANGE]",
+        help="reconstruct a logical bus like tb.data[1:0] (repeatable)",
+    )
     parser.add_argument("--toggle-coverage", action="store_true",
                         help="report digital bits that switched in both directions")
     parser.add_argument("--min-toggle-coverage", type=percentage, metavar="P",
@@ -87,7 +102,97 @@ def build_parser():
 def main():
     parser = build_parser()
     args = parser.parse_args()
+    if args.fail_on_diff and not args.compare:
+        parser.error("--fail-on-diff requires --compare")
 
+    if args.compare:
+        incompatible = []
+
+        if args.clock is not None:
+            incompatible.append("--clock")
+        if args.glitch:
+            incompatible.append("--glitch")
+        if args.period is not None:
+            incompatible.append("--period")
+        if args.tolerance:
+            incompatible.append("--tolerance")
+        if any(v is not None for v in (
+            args.start, args.end, args.setup, args.bus_skew
+        )):
+            incompatible.append("timing options")
+        if args.toggle_coverage or args.min_toggle_coverage is not None:
+            incompatible.append("toggle coverage options")
+        if args.assemble_bus:
+            incompatible.append("--assemble-bus")
+        if any((
+            args.assertions, args.rules, args.protocol, args.bind,
+            args.reset, args.reset_active, args.fail_on_violation
+        )):
+            incompatible.append("assertion options")
+
+        if incompatible:
+            parser.error(
+                "--compare cannot be combined with: "
+                + ", ".join(incompatible)
+            )
+    if args.compare:
+        errors = 0
+
+        def comparison_diagnostic(item):
+            nonlocal errors
+            errors += 1
+            print(f"vcdreviewer: {item}", file=sys.stderr)
+
+        try:
+            report = compare_vcd(
+                args.compare,
+                args.load,
+                mode=args.mode,
+                on_diagnostic=comparison_diagnostic,
+            )
+        except OSError as error:
+            sys.exit(f"vcdreviewer: cannot read file: {error}")
+        except VCDParseError as error:
+            sys.exit(f"vcdreviewer: {error}")
+        except ValueError as error:
+            parser.error(str(error))
+
+        if errors and args.format != "text":
+            print(
+                "Partial report: JSON/CSV export suppressed; "
+                "use --format text.",
+                file=sys.stderr,
+            )
+            sys.exit(2)
+
+        rendered = render_diff_report(report, args.format)
+
+        if errors:
+            rendered = (
+                f"PARTIAL REPORT: {errors} parsing error(s); "
+                f"metrics may be incomplete.\n{rendered}"
+            )
+
+        if args.output:
+            try:
+                with open(
+                    args.output, "w", encoding="utf-8", newline=""
+                ) as handle:
+                    handle.write(rendered)
+                    if not rendered.endswith("\n"):
+                        handle.write("\n")
+            except OSError as error:
+                sys.exit(f"vcdreviewer: cannot write file: {error}")
+        else:
+            print(rendered)
+
+        if errors:
+            sys.exit(2)
+
+        if args.fail_on_diff and report["has_differences"]:
+            sys.exit(1)
+
+        return
     if args.min_toggle_coverage is not None and not args.toggle_coverage:
         parser.error("--min-toggle-coverage requires --toggle-coverage")
 
@@ -140,6 +245,7 @@ def main():
             timing=timing,
             assertions=suite,
             toggle_coverage=args.toggle_coverage,
+            assemble_buses=args.assemble_bus or None,
         )
     except OSError as error:
         sys.exit(f"vcdreviewer: cannot read file: {error}")

@@ -8,6 +8,8 @@ import warnings
 from vcdreviewer.checks import new_signal_stats, update_signal_stats
 from vcdreviewer.coverage import ToggleCoverage, bit_indices
 from vcdreviewer.timing import TimingAnalyzer, TimingOptions
+from vcdreviewer.buses import BusAssembler
+from vcdreviewer.index import load_index, save_index, capture_checkpoint, nearest_checkpoint
 
 UNITS = {"s": 1.0, "ms": 1e-3, "us": 1e-6, "ns": 1e-9,
          "ps": 1e-12, "fs": 1e-15}
@@ -52,26 +54,48 @@ class VCDParseError(ValueError):
 class Token:
     text: str
     line: int
+    offset: int = 0
 
 
 class Tokens:
     """Bounded lookahead; never materialize the full VCD."""
 
     def __init__(self, stream):
+        self.stream = stream
         self.line = 1
+        self._base_line = 1
         self._iterator = self._scan(stream)
         self._pending = deque()
 
     def _scan(self, stream):
-        for self.line, raw in enumerate(stream, 1):
+        line_number = self._base_line
+        while True:
+            offset = stream.tell()
+            raw = stream.readline()
+            if not raw:
+                return
+            self.line = line_number
             try:
                 line = raw.decode("utf-8")
             except UnicodeDecodeError as error:
                 raise VCDParseError(Diagnostic(
                     self.line, "encoding", "invalid UTF-8 input", True
                 )) from error
+            cursor = 0
             for word in line.split():
-                yield Token(word, self.line)
+                encoded = word.encode("utf-8")
+                position = raw.find(encoded, cursor)
+                yield Token(word, self.line, offset + position)
+                cursor = position + len(encoded)
+            line_number += 1
+
+    def seek(self, offset, line):
+        """Reset tokenization at a byte offset recorded by the index."""
+        self.stream.seek(offset)
+        self._base_line = line
+        self.line = line
+        self._pending.clear()
+        self._iterator = self._scan(self.stream)
 
     def peek(self, offset=0):
         while len(self._pending) <= offset:
@@ -122,7 +146,8 @@ def identifier(text):
 class _Parser:
     def __init__(
         self, tokens, mode, diagnostic_sink, glitch_limit,
-        period=None, tolerance=0, toggle_coverage=False
+        period=None, tolerance=0, toggle_coverage=False,
+        checkpoint_callback=None, on_value_change=None, on_signal_decl=None,
     ):
         self.tokens = tokens
         self.mode = mode
@@ -131,8 +156,14 @@ class _Parser:
         self.period = period
         self.tolerance = tolerance
         self.toggle_coverage = toggle_coverage
+        self.checkpoint_callback = checkpoint_callback
+        self.on_value_change = on_value_change
+        self.on_signal_decl = on_signal_decl
         self.timing = None
         self.signals = {}
+        self.signal_names = {}
+        self.declarations = []
+        self.bus_assembler = None
         self.assertions = None
         self.types = {}
         self.scope = []
@@ -264,8 +295,29 @@ class _Parser:
                 self.error(fields[2], "conflicting_identifier",
                            "identifier redeclared with incompatible width or type",
                            fatal=True)
+        name = ".".join(self.scope + [reference])
+        raw_range = "".join(values[4:])
+        base_reference = reference
+        embedded_range = re.fullmatch(r"(.+?)(\[[+-]?\d+(?::\d+)?\])", reference)
+        if embedded_range:
+            base_reference = embedded_range.group(1)
+            if not raw_range:
+                raw_range = embedded_range.group(2)
+        self.declarations.append({
+            "code": code,
+            "name": name,
+            "base_name": ".".join(self.scope + [base_reference]),
+            "width": width,
+            "real": kind in REAL_TYPES,
+            "range": raw_range or None,
+        })
+        names = self.signal_names.setdefault(code, [])
+        if name not in names:
+            names.append(name)
+        if self.on_signal_decl:
+            self.on_signal_decl(name, width, kind in REAL_TYPES)
         self.signals[code] = {
-            "name": ".".join(self.scope + [reference]),
+            "name": name,
             "width": width,
             "stats": new_signal_stats(
                 period=self.period,
@@ -288,6 +340,11 @@ class _Parser:
             self.error(token, "invalid_timestamp",
                        "timestamp must be nonnegative, monotonic and within 64 bits")
             return
+        if time != self.now and self.bus_assembler is not None:
+            self.bus_assembler.flush(self.now)
+        if self.checkpoint_callback is not None:
+            self.checkpoint_callback(time, token.offset, token.line, self.now,
+                                     self.signals)
         if self.assertions:
             self.assertions.advance(time)
         self.now = time
@@ -330,12 +387,17 @@ class _Parser:
             value = fix_width(value, sig["width"])
         if not self.time_valid:
             return
+        if self.on_value_change:
+            for name in self.signal_names.get(code, [sig["name"]]):
+                self.on_value_change(name, sig["width"], self.now, value, real)
         if self.assertions and self.assertions.time is None:
             self.assertions.advance(self.now)
         if self.timing:
             self.timing.update(code, sig, self.now, value, real)
         else:
             update_signal_stats(sig["stats"], self.now, value, self.glitch_limit)
+        if self.bus_assembler is not None:
+            self.bus_assembler.update(code, value)
 
     def body(self):
         while (token := self.tokens.pop()) is not None:
@@ -361,6 +423,8 @@ class _Parser:
                            fatal=True)
             else:
                 self.error(token, "unexpected_token", "unexpected body token")
+        if self.bus_assembler is not None:
+            self.bus_assembler.flush(self.now)
         if self.dump is not None:
             self.error(self.dump, "unterminated_dump", "dump block missing $end at EOF")
 
@@ -376,6 +440,11 @@ def read_vcd(
     timing=None,
     toggle_coverage=False,
     assertions=None,
+    on_value_change=None,
+    on_signal_decl=None,
+    assemble_buses=None,
+    index_path=None,
+    checkpoint_interval=10_000,
 ):
     """Return (signals, timescale, end_time), preserving the upstream API.
 
@@ -390,6 +459,25 @@ def read_vcd(
     if on_diagnostic is None:
         def on_diagnostic(diagnostic):
             warnings.warn(str(diagnostic), RuntimeWarning, stacklevel=2)
+    if checkpoint_interval < 1:
+        raise ValueError("checkpoint_interval must be positive")
+    if (index_path is None and assemble_buses is None and
+            timing is not None and timing.start > 0):
+        index_path = str(path) + ".vcdidx"
+    # Checkpoints contain physical signal state only. Reconstructing a virtual
+    # bus needs all earlier source updates to establish its carry-in value.
+    index_data = load_index(path, index_path) if index_path and assemble_buses is None else None
+    checkpoint_count = 0
+    new_checkpoints = []
+
+    def checkpoint_callback(time, offset, line, prior_time, signals):
+        nonlocal checkpoint_count
+        checkpoint_count += 1
+        if checkpoint_count == 1 or checkpoint_count % checkpoint_interval == 0:
+            new_checkpoints.append(capture_checkpoint(
+                time, offset, line, prior_time, signals
+            ))
+
     with open(path, "rb") as stream:
         parser = _Parser(
             Tokens(stream),
@@ -399,14 +487,46 @@ def read_vcd(
             period,
             tolerance,
             toggle_coverage,
+            checkpoint_callback if index_path and index_data is None and assemble_buses is None else None,
+            on_value_change,
+            on_signal_decl,
         )
         parser.assertions = assertions
         parser.header()
+        if assemble_buses:
+            parser.bus_assembler = BusAssembler(
+                assemble_buses,
+                parser.declarations,
+                parser.signals,
+                period=period,
+                tolerance=tolerance,
+                toggle_coverage=toggle_coverage,
+            )
         if assertions:
             assertions.bind(parser.signals)
+        # Assertion evaluation depends on the complete preceding waveform
+        # history, which is not represented in a VCD checkpoint. Keep the
+        # sequential path whenever assertions are enabled.
+        if (assertions is None and index_data is not None and
+                timing is not None and timing.start > 0):
+            checkpoint = nearest_checkpoint(index_data, timing.start)
+            if checkpoint is not None:
+                for code, state in checkpoint["states"].items():
+                    if code in parser.signals:
+                        stats = parser.signals[code]["stats"]
+                        stats["has_changes"] = True
+                        stats["previous_value"] = state[0]
+                        stats["previous_time"] = state[1]
+                        stats["all_unknown"] = all(ch in "xz" for ch in state[0])
+                parser.now = checkpoint["prior_time"]
+                parser.tokens.seek(checkpoint["offset"], checkpoint["line"])
         if timing is not None or glitch_limit > 0:
             parser.timing = TimingAnalyzer(parser.signals, timing or TimingOptions(), glitch_limit)
         parser.body()
+        if parser.bus_assembler is not None:
+            parser.bus_assembler.timing = parser.timing
         if parser.timing:
             parser.timing.finish()
+    if index_path and index_data is None and mode == "strict" and assemble_buses is None:
+        save_index(path, index_path, new_checkpoints, checkpoint_interval)
     return parser.signals, parser.timescale, parser.now

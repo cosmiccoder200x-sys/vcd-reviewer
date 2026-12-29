@@ -79,7 +79,7 @@ def test_scalar_bit_selects_assemble_in_declared_index_order(tmp_path):
             '$var wire 1 c data [4] $end',
             "#0 b10 a 1b 0c",
             "tb.data[7:4]",
-            "1000",
+            "1010",
         ),
     ],
 )

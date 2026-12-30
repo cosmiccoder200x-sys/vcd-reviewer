@@ -161,6 +161,26 @@ def test_time_window_uses_pre_window_bus_state_and_inclusive_bounds(tmp_path):
     assert report["metadata"]["window_end"] == 20
 
 
+
+def test_pre_window_bus_carry_in_does_not_hide_xz_at_window_start(tmp_path):
+    path = make_trace(
+        tmp_path,
+        '$var wire 1 ! data [1] $end\\n$var wire 1 " data [0] $end',
+        '#0 0! 0"\\n#10 x! z"',
+    )
+    signals, _, _ = read_vcd(
+        path,
+        timing=TimingOptions(start=10),
+        assemble_buses=["tb.data[1:0]"],
+    )
+    stats = assembled(signals, "tb.data[1:0]")["stats"]
+
+    # The pre-window value is carried in, but it must not provide a
+    # previous_time that suppresses the X/Z-at-window-start warning.
+    assert stats["previous_value"] == "xz"
+    assert stats["previous_time"] == 10
+    assert stats["all_unknown"] is True
+
 def test_virtual_bus_participates_in_toggle_coverage(tmp_path):
     path = make_trace(
         tmp_path,

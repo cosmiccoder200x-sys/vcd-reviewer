@@ -175,7 +175,8 @@ class BusAssembler:
                 # The first settled sample establishes the baseline, not a transition.
                 stats["has_changes"] = True
                 stats["previous_value"] = value
-                stats["previous_time"] = time
+                if self.timing is None or time >= self.timing.options.start:
+                    stats["previous_time"] = time
                 stats["all_unknown"] = all(bit in "xz" for bit in value)
                 continue
             if value == previous:

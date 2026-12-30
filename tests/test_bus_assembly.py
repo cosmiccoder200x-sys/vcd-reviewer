@@ -165,8 +165,8 @@ def test_time_window_uses_pre_window_bus_state_and_inclusive_bounds(tmp_path):
 def test_pre_window_bus_carry_in_does_not_hide_xz_at_window_start(tmp_path):
     path = make_trace(
         tmp_path,
-        '$var wire 1 ! data [1] $end\\n$var wire 1 " data [0] $end',
-        '#0 0! 0"\\n#10 x! z"',
+        '$var wire 1 ! data [1] $end\n$var wire 1 " data [0] $end',
+        '#0 0! 0"\n#10 x! z"',
     )
     signals, _, _ = read_vcd(
         path,

@@ -53,7 +53,10 @@ class BusAssembler:
         self.buses = []
         self.by_code = {}
         self.timing = None
-        declared_names = {item["name"] for item in declarations}
+        declared_names = {
+            item["name"] for item in declarations
+            if item.get("embedded_range", False)
+        }
         requested = set()
 
         for bus_number, specification in enumerate(specifications):

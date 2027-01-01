@@ -315,6 +315,7 @@ class _Parser:
             "width": width,
             "real": kind in REAL_TYPES,
             "range": raw_range or None,
+            "embedded_range": embedded_range is not None,
         })
 
         names = self.signal_names.setdefault(code, [])

@@ -295,7 +295,6 @@ class _Parser:
                 self.error(fields[2], "conflicting_identifier",
                            "identifier redeclared with incompatible width or type",
                            fatal=True)
-
         raw_range = "".join(values[4:])
         base_reference = reference
         embedded_range = re.fullmatch(
@@ -317,7 +316,6 @@ class _Parser:
             "range": raw_range or None,
             "embedded_range": embedded_range is not None,
         })
-
         names = self.signal_names.setdefault(code, [])
         if display_name not in names:
             names.append(display_name)
@@ -342,8 +340,7 @@ class _Parser:
             self.signals[code]["stats"]["coverage"] = ToggleCoverage(
                 width, raw_range or reference)
         if self.assertions:
-            self.signals[code]["indices"] = bit_indices(
-                width, raw_range or reference)
+            self.signals[code]["indices"] = bit_indices(width, raw_range or reference)
         self.types[code] = kind
 
     def timestamp(self, token):
@@ -477,8 +474,8 @@ def read_vcd(
     if (index_path is None and assemble_buses is None and
             timing is not None and timing.start > 0):
         index_path = str(path) + ".vcdidx"
-    # Checkpoints contain physical signal state only. Reconstructing a virtual
-    # bus needs all earlier source updates to establish its carry-in value.
+    # Checkpoints contain physical signal state only. A virtual bus needs all
+    # preceding source updates to establish its carry-in value.
     index_data = load_index(path, index_path) if index_path and assemble_buses is None else None
     checkpoint_count = 0
     new_checkpoints = []

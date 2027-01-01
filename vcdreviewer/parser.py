@@ -295,29 +295,40 @@ class _Parser:
                 self.error(fields[2], "conflicting_identifier",
                            "identifier redeclared with incompatible width or type",
                            fatal=True)
-        name = ".".join(self.scope + [reference])
+
         raw_range = "".join(values[4:])
         base_reference = reference
-        embedded_range = re.fullmatch(r"(.+?)(\[[+-]?\d+(?::\d+)?\])", reference)
+        embedded_range = re.fullmatch(
+            r"(.+?)(\[[+-]?\d+(?::\d+)?\])", reference
+        )
         if embedded_range:
             base_reference = embedded_range.group(1)
             if not raw_range:
                 raw_range = embedded_range.group(2)
+
+        name = ".".join(self.scope + [reference])
+        display_name = name if embedded_range else name + raw_range
         self.declarations.append({
             "code": code,
-            "name": name,
+            "name": display_name,
             "base_name": ".".join(self.scope + [base_reference]),
             "width": width,
             "real": kind in REAL_TYPES,
             "range": raw_range or None,
         })
+
         names = self.signal_names.setdefault(code, [])
-        if name not in names:
-            names.append(name)
+        if display_name not in names:
+            names.append(display_name)
         if self.on_signal_decl:
-            self.on_signal_decl(name, width, kind in REAL_TYPES)
+            self.on_signal_decl(display_name, width, kind in REAL_TYPES)
+        if code in self.signals:
+            self.signals[code]["aliases"] = list(names)
+            return
+
         self.signals[code] = {
             "name": name,
+            "aliases": list(names),
             "width": width,
             "stats": new_signal_stats(
                 period=self.period,
@@ -328,9 +339,10 @@ class _Parser:
             self.signals[code]["real"] = True
         elif self.toggle_coverage:
             self.signals[code]["stats"]["coverage"] = ToggleCoverage(
-                width, "".join(values[4:]) or reference)
+                width, raw_range or reference)
         if self.assertions:
-            self.signals[code]["indices"] = bit_indices(width, "".join(values[4:]) or reference)
+            self.signals[code]["indices"] = bit_indices(
+                width, raw_range or reference)
         self.types[code] = kind
 
     def timestamp(self, token):

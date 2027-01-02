@@ -119,21 +119,36 @@ def test_x_and_z_are_preserved_until_each_bit_is_observed(tmp_path):
 
 
 @pytest.mark.parametrize(
-    ("declarations", "message"),
+    ("declarations", "message", "selection"),
     [
-        ('$var wire 1 ! data [1] $end', "missing source coverage"),
+        (
+            '$var wire 1 ! data [1] $end',
+            "missing source coverage",
+            "tb.data[1:0]",
+        ),
         (
             '$var wire 2 a data [2:1] $end\n$var wire 2 b data [1:0] $end',
             "overlapping source declarations",
+            "tb.data[2:0]",
         ),
-        ('$var wire 1 ! data [1:0] $end', "has width 1"),
-        ('$var real 1 ! data [1] $end', "missing source coverage"),
+        (
+            '$var wire 1 ! data [1:0] $end',
+            "has width 1",
+            "tb.data[2:0]",
+        ),
+        (
+            '$var real 1 ! data [1] $end',
+            "missing source coverage",
+            "tb.data[1:0]",
+        ),
     ],
 )
-def test_invalid_source_coverage_is_rejected(tmp_path, declarations, message):
+def test_invalid_source_coverage_is_rejected(
+    tmp_path, declarations, message, selection
+):
     path = make_trace(tmp_path, declarations, "#0")
     with pytest.raises(ValueError, match=message):
-        read_vcd(path, assemble_buses=["tb.data[1:0]"])
+        read_vcd(path, assemble_buses=[selection])
 
 
 def test_existing_signal_name_collision_is_rejected(tmp_path):
@@ -271,16 +286,19 @@ def test_large_synthetic_trace_keeps_only_bounded_signal_state(tmp_path):
 def test_multiple_buses_can_be_selected_and_invalid_cli_options_fail_cleanly(tmp_path):
     path = make_trace(
         tmp_path,
-        '$var wire 1 ! a [0] $end\n$var wire 1 " b [0] $end',
-        '#0 0! 1"',
+        '$var wire 1 ! a [1] $end\n'
+        '$var wire 1 " a [0] $end\n'
+        '$var wire 1 # b [1] $end\n'
+        '$var wire 1 % b [0] $end',
+        '#0 0! 1" 1# 0%',
     )
     result = run(
-        path, "--assemble-bus", "tb.a[0]",
-        "--assemble-bus", "tb.b[0]", "--format", "json",
+        path, "--assemble-bus", "tb.a[1:0]",
+        "--assemble-bus", "tb.b[1:0]", "--format", "json",
     )
     assert result.returncode == 0, result.stderr
     names = {row["name"] for row in json.loads(result.stdout)["signals"]}
-    assert {"tb.a[0]", "tb.b[0]"} <= names
+    assert {"tb.a[1:0]", "tb.b[1:0]"} <= names
 
     invalid = run(path, "--assemble-bus", "tb.a")
     assert invalid.returncode == 2

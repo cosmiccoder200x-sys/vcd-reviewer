@@ -142,6 +142,16 @@ def test_existing_signal_name_collision_is_rejected(tmp_path):
         read_vcd(path, assemble_buses=["tb.data[1:0]"])
 
 
+def test_explicit_var_range_name_collision_is_rejected(tmp_path):
+    path = make_trace(
+        tmp_path,
+        '$var wire 4 ! data [3:0] $end',
+        '#0 b0000 !',
+    )
+    with pytest.raises(ValueError, match="collides with an existing signal"):
+        read_vcd(path, assemble_buses=["tb.data[3:0]"])
+
+
 def test_time_window_uses_pre_window_bus_state_and_inclusive_bounds(tmp_path):
     path = make_trace(
         tmp_path,

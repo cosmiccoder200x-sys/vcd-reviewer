@@ -53,10 +53,10 @@ class BusAssembler:
         self.buses = []
         self.by_code = {}
         self.timing = None
-        declared_names = {
-            item["name"] for item in declarations
-            if item.get("embedded_range", False)
-        }
+        # Every declaration's display name is an existing VCD name. This
+        # includes ranges written after the reference, e.g. "$var wire 4 !
+        # data [3:0] $end", as well as ranges embedded in the reference.
+        declared_names = {item["name"] for item in declarations}
         requested = set()
 
         for bus_number, specification in enumerate(specifications):

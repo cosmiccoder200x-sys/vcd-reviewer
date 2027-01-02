@@ -1,5 +1,27 @@
-"""The checks. Each function receives a signal's list of (time, value) pairs."""
+"""Clock selection, waveform checks and streaming signal statistics."""
 
+
+def find_clock(signals, wanted):
+    """Find the clock using its primary name or any alias."""
+    for sig in signals.values():
+        if sig["width"] != 1 or sig.get("real"):
+            continue
+
+        names = sig.get("aliases", [sig["name"]])
+        short_names = [
+            name.split(".")[-1].lower()
+            for name in names
+        ]
+        full_names = [name.lower() for name in names]
+
+        if wanted and wanted.lower() in (short_names + full_names):
+            return sig
+        if not wanted and any(
+            name in ("clk", "clock") for name in short_names
+        ):
+            return sig
+
+    return None
 
 def count_toggles(changes):
     """How many times did the value change?"""
@@ -16,7 +38,7 @@ def rising_edges(changes):
     """Times at which the signal went from 0 to 1."""
     if not changes:
         return []
-    edges = [changes[0][0]]
+    edges = []
     previous = None
     for time, value in changes:
         if previous == "0" and value == "1":
@@ -50,6 +72,113 @@ def count_glitches(changes, limit):
     glitches = 0
     for n in range(1, len(changes)):
         length = changes[n][0] - changes[n - 1][0]
-        if 0 < length <= limit:
+        if 0 < length < limit:
             glitches += 1
     return glitches
+
+
+def new_signal_stats(period=None, tolerance=0):
+    """Create a bounded-memory statistics record for one signal."""
+    stats = {
+        "has_changes": False,
+        "previous_value": None,
+        "previous_time": None,
+        "toggle_count": 0,
+        "rising_edge_count": 0,
+        "first_rising_edge": None,
+        "last_rising_edge": None,
+        "all_unknown": True,
+        "glitch_count": 0,
+    }
+
+    if period is not None:
+        stats.update({
+            "expected_period": period,
+            "tolerance": tolerance,
+            "previous_rising_edge": None,
+            "min_cycle_period": None,
+            "max_cycle_period": None,
+            "short_cycle_count": 0,
+            "long_cycle_count": 0,
+            "normal_cycle_count": 0,
+            "first_short_cycle": None,
+            "first_long_cycle": None,
+        })
+
+    return stats
+
+def update_signal_stats(stats, time, value, glitch_limit=0):
+    """Update signal statistics using one new value change."""
+    previous = stats["previous_value"]
+    previous_time = stats["previous_time"]
+    if "coverage" in stats:
+        stats["coverage"].observe(previous, value)
+
+    if not stats["has_changes"]:
+        stats["has_changes"] = True
+        stats["toggle_count"] = 1
+        stats["all_unknown"] = all(ch in "xz" for ch in value)
+
+    else:
+        if value != previous:
+            stats["toggle_count"] += 1
+
+        if previous == "0" and value == "1":
+            if stats["rising_edge_count"] == 0:
+                stats["first_rising_edge"] = time
+
+            stats["rising_edge_count"] += 1
+            stats["last_rising_edge"] = time
+
+            if "expected_period" in stats:
+                previous_edge = stats["previous_rising_edge"]
+
+                if previous_edge is not None:
+                    cycle_period = time - previous_edge
+
+                    if cycle_period > 0:
+                        minimum = stats["min_cycle_period"]
+                        maximum = stats["max_cycle_period"]
+
+                        if minimum is None or cycle_period < minimum:
+                            stats["min_cycle_period"] = cycle_period
+
+                        if maximum is None or cycle_period > maximum:
+                            stats["max_cycle_period"] = cycle_period
+
+                        expected = stats["expected_period"]
+                        tolerance = stats["tolerance"]
+
+                        if cycle_period < expected - tolerance:
+                            stats["short_cycle_count"] += 1
+
+                            if stats["first_short_cycle"] is None:
+                                stats["first_short_cycle"] = (
+                                    previous_edge, time, cycle_period
+                                )
+
+                        elif cycle_period > expected + tolerance:
+                            stats["long_cycle_count"] += 1
+
+                            if stats["first_long_cycle"] is None:
+                                stats["first_long_cycle"] = (
+                                    previous_edge, time, cycle_period
+                                )
+
+                        else:
+                            stats["normal_cycle_count"] += 1
+
+                stats["previous_rising_edge"] = time
+
+        if glitch_limit > 0 and previous_time is not None:
+            duration = time - previous_time
+            if 0 < duration < glitch_limit:
+                stats["glitch_count"] += 1
+
+        if any(ch not in "xz" for ch in value):
+            stats["all_unknown"] = False
+        elif "expected_period" in stats:
+            stats["previous_rising_edge"] = None
+
+    stats["previous_value"] = value
+    stats["previous_time"] = time

@@ -1,25 +1,11 @@
 """Building and printing the report."""
 
-from vcdreviewer.checks import (
-    clock_frequency,
-    count_glitches,
-    count_toggles,
-    is_stuck_unknown,
-    rising_edges,
-)
+import csv
+import io
+import json
 
-
-def find_clock(signals, wanted):
-    """Find the clock: the signal called `wanted`, or one named clk/clock."""
-    for sig in signals.values():
-        if sig["width"] != 1:
-            continue
-        short_name = sig["name"].split(".")[-1].lower()
-        if wanted and short_name == wanted.lower():
-            return sig
-        if not wanted and short_name in ("clk", "clock"):
-            return sig
-    return None
+from vcdreviewer.checks import find_clock
+from vcdreviewer.coverage import totals
 
 
 def format_freq(hz):
@@ -33,41 +19,473 @@ def format_freq(hz):
     return f"{hz:g} Hz"
 
 
-def print_report(path, signals, timescale, end_time, clock_name=None, glitch_limit=0):
-    """Print one line per signal, then a summary line."""
-    clock = find_clock(signals, clock_name)
-    total_changes = 0
-    warnings = 0
+TIMING_LABELS = {
+    "setup": "setup violation(s)",
+    "bus_skew": "bus skew event(s)",
+    "transient_xz": "transient X/Z excursion(s)",
+}
 
-    print(f"File: {path}   Duration: {end_time} time units")
-    print()
-    print(f"{'Signal':<22}{'Width':<7}{'Toggles':<9}Notes")
+
+def build_report(
+    path,
+    signals,
+    timescale,
+    end_time,
+    clock_name=None,
+    glitch_limit=0,
+    period=None,
+    tolerance=0,
+    timing=None,
+    toggle_coverage=False,
+):
+    """Collect waveform metrics and warnings into a format-agnostic dictionary."""
+    clock = find_clock(signals, timing.clock if timing and timing.clock else clock_name)
+    window = {}
+    if timing:
+        stop = min(end_time, timing.end) if timing.end is not None else end_time
+        window = {"window_start": timing.start, "window_end": stop,
+                  "setup": timing.setup, "bus_skew": timing.bus_skew}
+        end_time = stop - timing.start
+    total_changes = 0
+    covered_bits = total_bits = 0
+    warnings = 0
+    signal_rows = []
+    glitches_list = []
 
     for sig in signals.values():
-        changes = sig["changes"]
-        toggles = count_toggles(changes)
+        stats = sig["stats"]
+        toggles = stats["toggle_count"]
         total_changes += toggles
         notes = []
+        sig_warnings = []
 
-        if sig is clock:
-            edges = rising_edges(changes)
-            notes.append(f"{len(edges)} rising edges")
-            freq = clock_frequency(edges, timescale)
-            if freq is not None:
-                notes.append(format_freq(freq))
+        is_clock = sig is clock
+        clock_details = None
+        if is_clock:
+            edge_count = stats["rising_edge_count"]
+            notes.append(f"{edge_count} rising edges")
+            freq_hz = None
+            freq_display = None
+            if edge_count >= 2:
+                average_period = (
+                    (stats["last_rising_edge"] - stats["first_rising_edge"])
+                    / (edge_count - 1)
+                    * timescale
+                )
+                if average_period > 0:
+                    freq_hz = 1 / average_period
+                    freq_display = format_freq(freq_hz)
+                    notes.append(freq_display)
+            clock_details = {
+                "rising_edges": edge_count,
+                "frequency_hz": freq_hz,
+                "frequency": freq_display,
+            }
+            if period is not None and "short_cycle_count" in stats:
+                clock_details.update({
+                    "expected_period": period,
+                    "tolerance": tolerance,
+                    "complete_cycles": (
+                        stats["short_cycle_count"]
+                        + stats["normal_cycle_count"]
+                        + stats["long_cycle_count"]
+                    ),
+                    "short_cycles": stats["short_cycle_count"],
+                    "normal_cycles": stats["normal_cycle_count"],
+                    "long_cycles": stats["long_cycle_count"],
+                    "min_cycle_period": stats["min_cycle_period"],
+                    "max_cycle_period": stats["max_cycle_period"],
+                    "first_short_cycle": stats["first_short_cycle"],
+                    "first_long_cycle": stats["first_long_cycle"],
+                })
 
-        if is_stuck_unknown(changes):
+        stuck_xz = bool(stats["has_changes"] and stats["all_unknown"])
+        if stuck_xz:
             notes.append("WARNING: stuck at X/Z")
+            sig_warnings.append("stuck at X/Z")
             warnings += 1
 
+        glitch_count = 0
         if glitch_limit > 0 and sig["width"] == 1:
-            glitches = count_glitches(changes, glitch_limit)
-            if glitches > 0:
-                notes.append(f"WARNING: {glitches} glitch(es)")
-                warnings += glitches
+            glitch_count = stats["glitch_count"]
+            if glitch_count > 0:
+                notes.append(f"WARNING: {glitch_count} glitch(es)")
+                sig_warnings.append(f"{glitch_count} glitch(es)")
+                warnings += glitch_count
+                glitches_list.append(
+                    {
+                        "signal": sig["name"],
+                        "count": glitch_count,
+                        "limit": glitch_limit,
+                    }
+                )
 
-        print(f"{sig['name']:<22}{sig['width']:<7}{toggles:<9}{', '.join(notes)}")
+        events = stats.get("timing", {})
+        for kind, details in events.items():
+            message = (f"{details['count']} {TIMING_LABELS[kind]} "
+                       f"(first at {details['first']})")
+            notes.append("WARNING: " + message)
+            sig_warnings.append(message)
+            warnings += details["count"]
 
-    print()
-    print(f"Summary: {len(signals)} signals, {total_changes} value changes, "
-          f"{warnings} warning(s)")
+        if sig_warnings:
+            status = "; ".join(sig_warnings)
+        elif is_clock:
+            status = "clock"
+        else:
+            status = "ok"
+
+        coverage = None
+        if "coverage" in stats:
+            coverage = stats["coverage"].summary()
+            covered_bits += coverage["covered_bits"]
+            total_bits += coverage["total_bits"]
+
+        for alias_name in sig.get("aliases", [sig["name"]]):
+            signal_rows.append(
+                {
+                    "name": alias_name,
+                    "width": sig["width"],
+                    "toggles": toggles,
+                    "is_clock": is_clock,
+                    "clock": clock_details,
+                    "stuck_xz": stuck_xz,
+                    "glitches": glitch_count,
+                    "warnings": sig_warnings,
+                    "notes": notes,
+                    "status": status,
+                    **({"toggle_coverage": coverage} if coverage else {}),
+                    **({"timing": events} if events or timing else {}),
+                }
+            )
+
+    report = {
+        "metadata": {
+            "file": str(path),
+            "timescale": timescale,
+            "duration": end_time,
+            **window,
+            "clock_signal": clock["name"] if clock else None,
+            "glitch_limit": glitch_limit,
+            "signal_count": sum(
+                len(sig.get("aliases", [sig["name"]]))
+                for sig in signals.values()
+            ),
+            "total_changes": total_changes,
+            "warning_count": warnings,
+        },
+        "signals": signal_rows,
+        "glitches": glitches_list,
+    }
+    if toggle_coverage or total_bits:
+        report["toggle_coverage"] = totals(covered_bits, total_bits)
+    return report
+
+
+def coverage_text(coverage):
+    if not coverage["total_bits"]:
+        return "N/A (no digital bits)"
+    text = (f"{coverage['covered_bits']}/{coverage['total_bits']} bits covered "
+            f"({coverage['percent']:.6g}%)")
+    for key, label in (("missing_rise", "rise"), ("missing_fall", "fall"),
+                       ("missing_both", "both directions")):
+        if coverage.get(key):
+            text += f" · missing {label} on " + ", ".join(coverage[key])
+    return text
+
+
+
+def format_text_report(report):
+    """Render the standard aligned plain-text report."""
+    meta = report["metadata"]
+    signals = report["signals"]
+    signal_width = (
+        max(22, max((len(sig["name"]) for sig in signals), default=0)) + 2
+    )
+    lines = [
+        f"File: {meta['file']}   Duration: {meta['duration']} time units",
+        "",
+        f"{'Signal':<{signal_width}}{'Width':<7}{'Toggles':<9}Notes",
+    ]
+    if "window_start" in meta:
+        lines.insert(1, f"Window: [{meta['window_start']}, {meta['window_end']}] ticks")
+    for sig in signals:
+        lines.append(
+            f"{sig['name']:<{signal_width}}"
+            f"{sig['width']:<7}"
+            f"{sig['toggles']:<9}"
+            f"{', '.join(sig['notes'])}"
+        )
+        clock = sig["clock"]
+        if clock and "complete_cycles" in clock:
+            if clock["complete_cycles"] == 0:
+                lines.append(
+                    f"{'':<{signal_width}}"
+                    "Insufficient data: no complete clock cycles detected"
+                )
+            else:
+                lines.append(
+                    f"{'':<{signal_width}}"
+                    f"Cycles: {clock['complete_cycles']} complete, "
+                    f"{clock['short_cycles']} short, "
+                    f"{clock['normal_cycles']} normal, "
+                    f"{clock['long_cycles']} long"
+                )
+                lines.append(
+                    f"{'':<{signal_width}}"
+                    f"Min period: {clock['min_cycle_period']} time units, "
+                    f"Max period: {clock['max_cycle_period']} time units"
+                )
+                if clock["first_short_cycle"] is not None:
+                    start, end, duration = clock["first_short_cycle"]
+                    lines.append(
+                        f"{'':<{signal_width}}"
+                        f"First short cycle: {start}-{end} "
+                        f"({duration} time units)"
+                    )
+                if clock["first_long_cycle"] is not None:
+                    start, end, duration = clock["first_long_cycle"]
+                    lines.append(
+                        f"{'':<{signal_width}}"
+                        f"First long cycle: {start}-{end} "
+                        f"({duration} time units)"
+                    )
+
+        if "toggle_coverage" in sig:
+            lines.append("  " + coverage_text(sig["toggle_coverage"]))
+    lines.append("")
+    if "toggle_coverage" in report:
+        lines.append("Toggle coverage: " + coverage_text(report["toggle_coverage"]))
+    lines.append(
+        f"Summary: {meta['signal_count']} signals, "
+        f"{meta['total_changes']} value changes, "
+        f"{meta['warning_count']} warning(s)"
+    )
+    if "assertions" in report:
+        rows = report["assertions"]
+        failed = sum(bool(row["failed"]) for row in rows)
+        lines.append(f"\nAssertions ({len(rows)} rules, {failed} failed):")
+        for row in rows:
+            status = "FAIL" if row["failed"] else "PASS"
+            if row["vacuous"]:
+                status = "VACUOUS (never triggered)"
+            elif not row["evaluations"]:
+                status = "NO SAMPLES"
+            lines.append(
+                f"  {status} [{row['severity']}] {row['name']}: "
+                f"{row['evaluations']} evaluated, {row['triggers']} triggered, "
+                f"{row['passed']} passed, {row['failed']} failed, "
+                f"{row['incomplete']} incomplete, {row['cancelled']} cancelled"
+            )
+            first = row["first_failure"]
+            if first:
+                snapshot = ", ".join(f"{name}={bits}" for name, bits in first["signals"].items())
+                lines.append(f"    First failure at {first['time']} ticks (cycle {first['cycle']}, "
+                             f"triggered at {first['trigger_time']}, {first['reason']}): {snapshot}")
+    return "\n".join(lines)
+
+
+
+def format_json_report(report):
+    """Serialize the report dictionary as formatted JSON."""
+    return json.dumps(report, indent=2)
+
+
+
+def format_csv_report(report):
+    """Serialize per-signal metrics as CSV rows."""
+    buffer = io.StringIO()
+    cycle_detection = any(
+        sig["clock"] is not None
+        and "complete_cycles" in sig["clock"]
+        for sig in report["signals"]
+    )
+    fieldnames = ["signal", "width", "toggles", "glitch", "status"]
+    if cycle_detection:
+        fieldnames.extend([
+            "complete_cycles",
+            "short_cycles",
+            "normal_cycles",
+            "long_cycles",
+            "min_cycle_period",
+            "max_cycle_period",
+            "first_short_cycle",
+            "first_long_cycle",
+        ])
+
+    meta = report["metadata"]
+    window = "window_start" in meta
+    if window:
+        fieldnames.extend([
+            "window_start", "window_end",
+            "rising_edges", "frequency_hz"
+        ])
+
+    kinds = [
+        kind for kind in ("setup", "bus_skew")
+        if meta.get(kind) is not None
+    ]
+    if (window and meta["glitch_limit"]) or any(
+        "transient_xz" in row.get("timing", {})
+        for row in report["signals"]
+    ):
+        kinds.append("transient_xz")
+
+    for kind in kinds:
+        fieldnames.extend([kind + "_count", kind + "_first"])
+    overall = report.get("toggle_coverage")
+    if overall:
+        fieldnames.extend([
+            "covered_bits",
+            "coverage_percent",
+            "missing_rise",
+            "missing_fall",
+            "missing_both",
+            "overall_covered_bits",
+            "overall_total_bits",
+            "overall_coverage_percent",
+        ])
+
+    if "assertions" in report:
+        fieldnames.extend(["row_type", "name", "expression", "severity", "evaluations",
+                           "triggers", "passed", "failed", "cancelled", "incomplete",
+                           "vacuous", "first_time", "first_cycle", "trigger_time",
+                           "reason", "snapshot"])
+
+    writer = csv.DictWriter(
+        buffer,
+        fieldnames=fieldnames,
+        lineterminator="\n",
+    )
+    writer.writeheader()
+
+    for sig in report["signals"]:
+        extra = {"row_type": "signal"} if "assertions" in report else {}
+        if window:
+            clock = sig["clock"] or {}
+            extra.update(
+                window_start=meta["window_start"],
+                window_end=meta["window_end"],
+                rising_edges=clock.get("rising_edges"),
+                frequency_hz=clock.get("frequency_hz"),
+            )
+
+        for kind in kinds:
+            event = sig.get("timing", {}).get(kind, {})
+            extra[kind + "_count"] = event.get("count", 0)
+            extra[kind + "_first"] = event.get("first")
+        if overall:
+            extra.update(
+                overall_covered_bits=overall["covered_bits"],
+                overall_total_bits=overall["total_bits"],
+                overall_coverage_percent=(
+                    overall["percent"] if overall["total_bits"] else "N/A"
+                ),
+            )
+            coverage = sig.get("toggle_coverage")
+            if coverage:
+                extra.update(
+                    covered_bits=coverage["covered_bits"],
+                    coverage_percent=coverage["percent"],
+                )
+                for key in ("missing_rise", "missing_fall", "missing_both"):
+                    extra[key] = " ".join(coverage[key])
+
+        row = {
+            **extra,
+            "signal": sig["name"],
+            "width": sig["width"],
+            "toggles": sig["toggles"],
+            "glitch": sig["glitches"],
+            "status": sig["status"],
+        }
+
+        clock = sig["clock"]
+        if cycle_detection and clock is not None and "complete_cycles" in clock:
+            row.update({
+                "complete_cycles": clock["complete_cycles"],
+                "short_cycles": clock["short_cycles"],
+                "normal_cycles": clock["normal_cycles"],
+                "long_cycles": clock["long_cycles"],
+                "min_cycle_period": clock["min_cycle_period"],
+                "max_cycle_period": clock["max_cycle_period"],
+                "first_short_cycle": clock["first_short_cycle"],
+                "first_long_cycle": clock["first_long_cycle"],
+            })
+        writer.writerow(row)
+
+    for rule in report.get("assertions", []):
+        row = dict(rule, row_type="assertion")
+        first = row.pop("first_failure")
+        if first:
+            row.update(first_time=first["time"], first_cycle=first["cycle"],
+                       trigger_time=first["trigger_time"], reason=first["reason"],
+                       snapshot=json.dumps(first["signals"]))
+        writer.writerow(row)
+    return buffer.getvalue()
+
+
+def format_report(
+    path,
+    signals,
+    timescale,
+    end_time,
+    clock_name=None,
+    glitch_limit=0,
+    period=None,
+    tolerance=0,
+    fmt="text",
+    timing=None,
+):
+    """Build and serialize a report in 'text', 'json', or 'csv' format."""
+    report = build_report(
+        path,
+        signals,
+        timescale,
+        end_time,
+        clock_name=clock_name,
+        glitch_limit=glitch_limit,
+        period=period,
+        tolerance=tolerance,
+        timing=timing,
+    )
+    return render_report(report, fmt)
+
+
+def render_report(report, fmt):
+    """Serialize an already built report, including any optional metrics."""
+    if fmt == "json":
+        return format_json_report(report)
+    if fmt == "csv":
+        return format_csv_report(report)
+    if fmt == "text":
+        return format_text_report(report)
+    raise ValueError(f"Unsupported format: {fmt}")
+
+
+def print_report(
+    path,
+    signals,
+    timescale,
+    end_time,
+    clock_name=None,
+    glitch_limit=0,
+    period=None,
+    tolerance=0,
+    timing=None,
+):
+    """Print one line per signal, then a summary line."""
+    print(
+        format_report(
+            path,
+            signals,
+            timescale,
+            end_time,
+            clock_name=clock_name,
+            glitch_limit=glitch_limit,
+            period=period,
+            tolerance=tolerance,
+            fmt="text",
+            timing=timing,
+        )
+    )
